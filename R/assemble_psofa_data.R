@@ -15,6 +15,11 @@
 #'   \code{recorded_time}, \code{fio2}, and \code{spo2}.
 #' @param resp_episodes A pre-computed data frame of respiratory support
 #'   episodes, as returned by \link{classify_resp_support}.
+#' @param gcs Optional. Path to a pipe-delimited GCS flowsheet file, or a
+#'   pre-loaded data frame in the format returned by \link{load_gcs} (must
+#'   contain \code{enc_id}, \code{gcs_time}, and \code{gcs}). If omitted,
+#'   \code{gcs} is left out of the returned data frame and
+#'   \link{calc_psofa} will default every encounter to a normal GCS of 15.
 #' @param time_window A data frame with column \code{enc_id} and either:
 #'   \itemize{
 #'     \item \code{t_start} and \code{t_end} (POSIXct) for absolute mode, or
@@ -54,7 +59,7 @@
 #'   \code{enc_id}, \code{agem}, \code{platelets}, \code{tbili},
 #'   \code{creatinine}, \code{pf_ratio}, \code{sf_ratio}, \code{map},
 #'   \code{epi}, \code{norepi}, \code{dopa}, \code{dobut},
-#'   \code{resp_support}.
+#'   \code{resp_support}, and, if \code{gcs} was supplied, \code{gcs}.
 #'
 #' @export
 assemble_psofa_data <- function(labs,
@@ -67,6 +72,7 @@ assemble_psofa_data <- function(labs,
                                 t_max = 24,
                                 agem = NULL,
                                 dob  = NULL,
+                                gcs  = NULL,
                                 vitals_col_map  = NULL,
                                 vitals_name_map = NULL,
                                 fio2_spo2_key_col     = 'PAT_ENC_CSN_ID',
@@ -87,7 +93,8 @@ assemble_psofa_data <- function(labs,
           result <- med <- max_dose <- current_support <- support_time_start <-
           support_time_stop <- resp_support <- platelets <- tbili_total <- dbili <- tbili <-
           creatinine <- epi <- norepi <- dopa <- dobut <- dob_col <- agem_val <-
-          x <- y <- overlaps <- map_lb <- val_lb <- in_window <- NULL
+          x <- y <- overlaps <- map_lb <- val_lb <- in_window <- gcs_time <-
+          gcs_val <- gcs_lb <- NULL
 
      # *****************************************************************************
      # Input validation ------------------------------------------------------------
@@ -123,6 +130,7 @@ assemble_psofa_data <- function(labs,
 
      if (is.character(labs))      labs      <- load_labs(labs)
      if (is.character(meds))      meds      <- load_meds(meds)
+     if (is.character(gcs))       gcs       <- load_gcs(gcs)
 
      if (is.character(labs$specimen_taken_time))
           labs <- labs %>% mutate(specimen_taken_time = lubridate::ymd_hms(specimen_taken_time, quiet = TRUE))
@@ -399,6 +407,41 @@ assemble_psofa_data <- function(labs,
      }
 
      # *****************************************************************************
+     # GCS: worst (lowest) in window with pre-window lookback ----------------------
+     # *****************************************************************************
+
+     if (!is.null(gcs)) {
+          df_gcs_all <- gcs %>%
+               filter(enc_id %in% tw$enc_id, !is.na(gcs)) %>%
+               select(enc_id, gcs_time, gcs_val = gcs) %>%
+               distinct()
+
+          df_gcs_window <- df_gcs_all %>%
+               inner_join(tw, by = 'enc_id') %>%
+               filter(gcs_time >= t_start & gcs_time <= t_end) %>%
+               group_by(enc_id) %>%
+               summarize(gcs_val = min(gcs_val, na.rm = TRUE), .groups = 'drop')
+
+          df_gcs_lookback <- df_gcs_all %>%
+               inner_join(tw, by = 'enc_id') %>%
+               filter(gcs_time < t_start) %>%
+               group_by(enc_id) %>%
+               dplyr::slice_max(gcs_time, n = 1, with_ties = FALSE) %>%
+               ungroup() %>%
+               select(enc_id, gcs_val) %>%
+               rename(gcs_lb = gcs_val)
+
+          df_gcs <- tw %>%
+               select(enc_id) %>%
+               left_join(df_gcs_window,   by = 'enc_id') %>%
+               left_join(df_gcs_lookback, by = 'enc_id')
+          if (!'gcs_lb' %in% names(df_gcs)) df_gcs[['gcs_lb']] <- NA_real_
+          df_gcs <- df_gcs %>%
+               mutate(gcs = dplyr::coalesce(gcs_val, gcs_lb)) %>%
+               select(enc_id, gcs)
+     }
+
+     # *****************************************************************************
      # Pressors: max dose within time window ---------------------------------------
      # *****************************************************************************
 
@@ -489,6 +532,10 @@ assemble_psofa_data <- function(labs,
           left_join(df_resp_support, by = 'enc_id') %>%
           left_join(df_agem,         by = 'enc_id') %>%
           relocate(enc_id, agem)
+
+     if (!is.null(gcs)) {
+          df_psofa_wide <- df_psofa_wide %>% left_join(df_gcs, by = 'enc_id')
+     }
 
      return(df_psofa_wide)
 }

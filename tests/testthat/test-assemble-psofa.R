@@ -285,3 +285,48 @@ test_that("resp_support TRUE for E001 (IMV), FALSE for E002 (room air)", {
      expect_true(result$resp_support[result$enc_id == "E001"])
      expect_false(result$resp_support[result$enc_id == "E002"])
 })
+
+# ── GCS ────────────────────────────────────────────────────────────────────────
+
+# GCS in load_gcs() output format — E001 has two in-window values (worst = 10);
+# E002 has only a pre-window value (fallback should be used)
+make_gcs <- function() {
+     bind_rows(
+          tibble(enc_id = "E001", mrn = "M001", gcs_time = t0_e1 + hours(2),
+                 gcs_eye = 4, gcs_verbal = 5, gcs_motor = 6, gcs = 15),
+          tibble(enc_id = "E001", mrn = "M001", gcs_time = t0_e1 + hours(6),
+                 gcs_eye = 2, gcs_verbal = 3, gcs_motor = 5, gcs = 10),
+          tibble(enc_id = "E002", mrn = "M002", gcs_time = t0_e2 - hours(2),
+                 gcs_eye = 3, gcs_verbal = 5, gcs_motor = 6, gcs = 14)
+     )
+}
+
+test_that("gcs column is absent when gcs not supplied (calc_psofa defaults to 15)", {
+     result <- assemble_psofa_data(
+          labs = make_labs(), vitals = make_vitals(), meds = make_meds(),
+          fio2_spo2 = make_fio2_spo2(), resp_episodes = make_resp_episodes(),
+          time_window = make_time_window_abs(), agem = make_agem()
+     )
+     expect_false("gcs" %in% names(result))
+})
+
+test_that("worst (lowest) gcs is selected within window", {
+     result <- assemble_psofa_data(
+          labs = make_labs(), vitals = make_vitals(), meds = make_meds(),
+          fio2_spo2 = make_fio2_spo2(), resp_episodes = make_resp_episodes(),
+          time_window = make_time_window_abs(), agem = make_agem(), gcs = make_gcs()
+     )
+     expect_true("gcs" %in% names(result))
+     # E001 has gcs of 15 at h2 and 10 at h6, both in window → worst = 10
+     expect_equal(result$gcs[result$enc_id == "E001"], 10)
+})
+
+test_that("pre-window gcs used as fallback when no in-window value exists", {
+     result <- assemble_psofa_data(
+          labs = make_labs(), vitals = make_vitals(), meds = make_meds(),
+          fio2_spo2 = make_fio2_spo2(), resp_episodes = make_resp_episodes(),
+          time_window = make_time_window_abs(), agem = make_agem(), gcs = make_gcs()
+     )
+     # E002 has no in-window gcs, only a pre-window value of 14
+     expect_equal(result$gcs[result$enc_id == "E002"], 14)
+})
