@@ -126,6 +126,7 @@ clean_meds <- function(df_meds,
           wt_based <- dosing_weight <- mar_num <- med_stop <- med_change <- med_given <-
           med_start <- remove_row_simple <- time_diff <- interv_dose <- cumul_dose <-
           wt_based_string <- mrn <- x <- units <- convert_units <- NULL
+     .stay_start <- .stay_end <- NULL
 
      # *****************************************************************************
      # Additional definitions ------------------------------------------------------
@@ -230,17 +231,26 @@ clean_meds <- function(df_meds,
      # for named function parameters
      if (!is.na(time_limits)[1]) {
           tryCatch({
-               intcolname <- sym(names(time_limits)[2])
-
+               # Number stays before matching, including windows with no medication events.
+               # Standardize reversed intervals just as %within% does.
+               bounds <- lubridate::int_standardize(time_limits[[2]])
                time_limits <- time_limits %>%
+                    select(-2) %>%
                     group_by(enc_id) %>%
                     mutate(picu_stay_num = row_number()) %>%
                     ungroup()
+               time_limits$.stay_start <- lubridate::int_start(bounds)
+               time_limits$.stay_end <- lubridate::int_end(bounds)
 
+               # Match both inclusive endpoints without expanding every event to every stay.
                df_meds <- df_meds %>%
-                    inner_join(time_limits, multiple = 'all', by = 'enc_id', relationship = 'many-to-many') %>%
-                    filter(med_time %within% !!intcolname) %>%
-                    select(-!!intcolname) %>%
+                    filter(!is.na(med_time)) %>%
+                    inner_join(
+                         time_limits,
+                         by = join_by(enc_id, between(med_time, .stay_start, .stay_end)),
+                         relationship = 'many-to-many'
+                    ) %>%
+                    select(-.stay_start, -.stay_end) %>%
                     tidyr::unite(col = 'enc_id', sep = '#', enc_id, picu_stay_num)
           },
           error = function(e) stop("Time filtering failed: ", e$message),
